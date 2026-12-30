@@ -1,6 +1,7 @@
 import type { Invoice } from '../types';
 import { uploadDocument } from './graphService';
 import { saveInvoice, getInvoices } from './invoiceService';
+import { advanceAmounts, type InfaktRaw } from './infaktAmounts';
 
 // inFakt zwraca kwoty w GROSZACH (1/100 PLN) — konwersja
 function gr(v: any): number {
@@ -86,7 +87,7 @@ export async function fetchTaxDetail(type: 'saf_v7' | 'income' | 'books' | 'insu
 // Pobiera wszystkie strony danego typu z inFakt (przez backend)
 export async function fetchInfakt(type: 'sales' | 'cost'): Promise<Invoice[]> {
   const endpoint = type === 'sales' ? 'invoices' : 'costs';
-  const all: Invoice[] = [];
+  const raws: InfaktRaw[] = [];
   let page = 1;
   const maxPages = 50; // bezpiecznik
 
@@ -100,11 +101,18 @@ export async function fetchInfakt(type: 'sales' | 'cost'): Promise<Invoice[]> {
     const data = await res.json();
     const items: any[] = data.items || [];
     if (!items.length) break;
-    for (const raw of items) all.push(mapInfakt(raw, type));
+    raws.push(...items);
     if (items.length < 100) break; // ostatnia strona (limit=100)
     page++;
   }
-  return all;
+
+  // Zaliczkowe/rozliczeniowe: podmień wartość zamówienia na kwotę dokumentu (po zebraniu
+  // wszystkich stron, bo rozliczenie odejmuje wcześniejsze zaliczki)
+  const amounts = type === 'sales' ? advanceAmounts(raws) : new Map();
+  return raws.map(raw => {
+    const a = amounts.get(String(raw.id));
+    return mapInfakt(a ? { ...raw, net_price: a.net, tax_price: a.tax, gross_price: a.gross } : raw, type);
+  });
 }
 
 function isArchived(url?: string): boolean {
